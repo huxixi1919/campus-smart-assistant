@@ -2,9 +2,12 @@
 """
 src/rag.py —— 检索模块（成员 3）
 
-对外只暴露一个函数：search(query) -> dict
+对外只暴露一个函数：search(query, timeout=None) -> dict
     - query：4 号步骤②补全后的问句（需求第 713 行：3 号只接收已补全的 query，
       不得自行调用 rewrite_query）
+    - timeout：可选，4 号传入的本次检索可用秒数（全局 10 秒预算的剩余部分）。
+      向量化按 min(rag_config 的 embed_timeout, 本次剩余) 控时；相邻类召回共用同一预算。
+      不传则读配置默认值，行为与旧版一致（向后兼容）。
     - 返回：{"level": "strong|weak|miss|expired", "top3": [...]}
       4 号据此判 action；top3 的 faq_id/score 供转接单 top3_ids/top3_scores 成对使用。
 
@@ -16,8 +19,11 @@ src/rag.py —— 检索模块（成员 3）
     ⑤ 分级：strong / weak / miss；无强相关时查同主题已过期条目 -> expired
               （第 466 行：过期判定不依赖阈值）
 
-覆盖判定说明（高危坑①）：本模块不做 scope_items 的字面子串匹配，
-"在不在覆盖内"由 4 号结合检索相关性按语义判断（7 号注意事项 3-1）。
+覆盖判定说明（高危坑①）：本模块不做 scope_items 的字面匹配，也不参与覆盖判定。
+按需求 2.2 决策树，顺序为"类别 → 边界 → 覆盖 → 检索"：4 号在调用本模块前
+已按 scope_items 完成覆盖判定（语义判断、非字面子串），不在覆盖内直接 refuse_scope、
+不进 search。因此本模块返回的 level 与覆盖判定无关，4 号不得拿 level 反推覆盖范围。
+降级路径与相邻类召回均在 search 内部完成，不依赖覆盖判定顺序。
 """
 from __future__ import annotations
 
@@ -140,13 +146,22 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
-def _embed(texts: list[str]) -> Optional[list[list[float]]]:
-    """调 2 号 embed_texts()；失败（RuntimeError 等）返回 None 让调用方降级"""
+def _embed(texts: list[str], timeout: Optional[float] = None) -> Optional[list[list[float]]]:
+    """
+    调 2 号 embed_texts()；失败（RuntimeError 等）返回 None 让调用方降级。
+    timeout：4 号传入的本次向量化可用秒数；与配置 embed_timeout 取较小者，
+             遵守需求 9.3"min(上限, 剩余预算)"口径。预算不足 1 秒时不发起调用，直接降级。
+    """
     try:
         cfg = _load_config()
+        budget = float(cfg["embed_timeout"])
+        if timeout is not None:
+            budget = min(budget, float(timeout))
+        if budget < 1.0:
+            return None  # 剩余预算不足 1 秒，按需求 9.3 不再发起调用，走关键词降级
         vectors = embed_texts(
             texts,
-            timeout=float(cfg["embed_timeout"]),
+            timeout=budget,
             batch_size=int(cfg["embed_batch_size"]),
         )
         if len(vectors) == len(texts) and all(v for v in vectors):
@@ -173,11 +188,11 @@ def _keyword_scores(query: str, pool: list[dict]) -> list[float]:
     return scores
 
 
-def _rank(query: str, pool: list[dict]) -> list[tuple[dict, float]]:
+def _rank(query: str, pool: list[dict], timeout: Optional[float] = None) -> list[tuple[dict, float]]:
     """对候选按相关性排序：语义相似度为主，失败降级关键词"""
     if not pool:
         return []
-    vectors = _embed([query] + [r.get("question", "") for r in pool])
+    vectors = _embed([query] + [r.get("question", "") for r in pool], timeout=timeout)
     if vectors is not None:
         qv = vectors[0]
         scores = [_cosine(qv, v) for v in vectors[1:]]
@@ -224,9 +239,11 @@ def _to_top3(row: dict, score: float) -> dict:
 
 # ---------- 对外唯一入口 ----------
 
-def search(query: str) -> dict:
+def search(query: str, timeout: Optional[float] = None) -> dict:
     """
     检索总入口。query 必须是 4 号步骤②补全后的问句。
+    timeout：可选，4 号传入的本次检索可用秒数（全局 10 秒预算的剩余部分）；
+             向量化与相邻类召回共用同一上限，不传则读配置默认值。
     返回 {"level": "strong|weak|miss|expired", "top3": [...]}。
     """
     if not query or not query.strip():
@@ -246,7 +263,7 @@ def search(query: str) -> dict:
         r for r in faq
         if r.get("category", "").strip() == category_id and _passes_baseline(r, today, academic_year)
     ] if category_id else []
-    ranked = _rank(query, pool)
+    ranked = _rank(query, pool, timeout=timeout)
 
     # ④ 相邻类别召回：主类无强相关时（第 210 行）
     if category_id and (not ranked or ranked[0][1] < threshold):
@@ -262,7 +279,7 @@ def search(query: str) -> dict:
         ]
         if extra:
             merged = {r["faq_id"]: (r, s) for r, s in ranked}
-            for row, score in _rank(query, extra):
+            for row, score in _rank(query, extra, timeout=timeout):
                 merged.setdefault(row["faq_id"], (row, score))
             ranked = sorted(merged.values(), key=lambda x: -x[1])
 
