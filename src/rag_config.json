@@ -1,0 +1,7 @@
+{
+  "strong_threshold": 0.55,
+  "embed_timeout": 8.0,
+  "embed_batch_size": 10,
+  "top_k": 3,
+  "_note": "strong_threshold 为强相关判定阈值，联调时定；改本文件不改代码。调整后须通知 6 号重跑边界集。"
+}

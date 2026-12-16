@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""
+src/rag.py —— 检索模块（成员 3）
+
+对外只暴露一个函数：search(query) -> dict
+    - query：4 号步骤②补全后的问句（需求第 713 行：3 号只接收已补全的 query，
+      不得自行调用 rewrite_query）
+    - 返回：{"level": "strong|weak|miss|expired", "top3": [...]}
+      4 号据此判 action；top3 的 faq_id/score 供转接单 top3_ids/top3_scores 成对使用。
+
+内部五步（对应需求 2.2 决策树第⑤步 + 第 806 行检查项）：
+    ① 定类：三级取舍（2.2 注⑤），同一 query 命中多类时收敛为一个类
+    ② 向量化：调 2 号 embed_texts()；失败降级关键词检索（7 号注意事项降级路径）
+    ③ 过滤：status=active + valid_until 未过期 + 学年匹配（第 335-346 行）
+    ④ 召回：主类检索；无强相关时按 adjacent_categories 跨类召回（第 210 行）
+    ⑤ 分级：strong / weak / miss；无强相关时查同主题已过期条目 -> expired
+              （第 466 行：过期判定不依赖阈值）
+
+覆盖判定说明（高危坑①）：本模块不做 scope_items 的字面子串匹配，
+"在不在覆盖内"由 4 号结合检索相关性按语义判断（7 号注意事项 3-1）。
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import unicodedata
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+from typing import Optional
+
+try:
+    from .llm_client import embed_texts  # 作为包导入（src/__init__.py 存在）
+except ImportError:  # pragma: no cover - 直接运行 src/rag.py 时走这里
+    from llm_client import embed_texts
+
+_ROOT = Path(__file__).resolve().parent.parent
+_DATA = _ROOT / "data"
+_CONFIG_PATH = Path(__file__).resolve().parent / "rag_config.json"
+
+
+# ---------- 基础工具 ----------
+
+def _norm(text: str) -> str:
+    """全半角归一 + 去所有空白（需求 2.2 注④的子串口径）"""
+    if not text:
+        return ""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKC", str(text)) if not ch.isspace()
+    )
+
+
+@lru_cache(maxsize=1)
+def _load_config() -> dict:
+    """读 rag_config.json；阈值写配置不写死（第 704 行）"""
+    with open(_CONFIG_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@lru_cache(maxsize=1)
+def _load_categories() -> list[dict]:
+    with open(_DATA / "categories.csv", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+@lru_cache(maxsize=1)
+def _load_faq() -> list[dict]:
+    with open(_DATA / "faq.csv", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _current_academic_year(today: date) -> str:
+    """9 月 1 日起进入新学年：2026-09-01~2027-08-31 为 2026-2027（第 346 行）"""
+    y = today.year
+    return f"{y}-{y+1}" if today.month >= 9 else f"{y-1}-{y}"
+
+
+def _dedupe_keywords(keywords: list[str]) -> list[str]:
+    """同类内互相包含的关键词只保留最长的一条，不重复累加（注⑤）"""
+    uniq = sorted({k for k in keywords if k}, key=len, reverse=True)
+    kept: list[str] = []
+    for k in uniq:
+        if not any(k in longer for longer in kept):
+            kept.append(k)
+    return kept
+
+
+# ---------- ① 定类 ----------
+
+def _decide_category(query: str) -> tuple[str, list[str]]:
+    """
+    三级取舍定类（需求 2.2 注⑤）：
+      ① 命中关键词总字数多者优先
+      ② 字数相同，命中个数多者优先
+      ③ 仍相同，category_id 序号小者优先（按数值，cat_05 先于 cat_10）
+    返回 (category_id, 命中词列表)；无命中返回 ("", [])。
+    """
+    q = _norm(query)
+    best_cat, best_hits, best_key = "", [], None
+    for row in _load_categories():
+        cid = row["category_id"].strip()
+        # 注⑤：命中判断用全部关键词（含短词如"选课""逾期"）；
+        # "同类内互相包含只按最长计分"只用于计分去重，不能把短词从命中里删掉，
+        # 否则"什么时候选课""图书逾期"这类只用短词的问法会定不了类。
+        raw_kws = [_norm(k) for k in row["keywords"].split(";")]
+        hits = [k for k in raw_kws if k and k in q]
+        if not hits:
+            continue
+        counted = _dedupe_keywords(hits)  # 仅计分：被更长命中词包含的短词不重复累加
+        key = (-sum(len(k) for k in counted), -len(counted), int(cid.split("_")[-1]))
+        if best_key is None or key < best_key:
+            best_key, best_cat, best_hits = key, cid, hits
+    return best_cat, best_hits
+
+
+# ---------- ③ 过滤 ----------
+
+def _passes_baseline(row: dict, today: date, ay: str) -> bool:
+    """只返回 status=active + 未过期 + 学年匹配的条目（第 335-344 行）"""
+    if row.get("status", "").strip() != "active":
+        return False
+    valid_until = row.get("valid_until", "").strip()
+    if valid_until and valid_until < today.isoformat():
+        return False
+    academic_year = row.get("applicable_academic_year", "").strip()
+    if academic_year and academic_year != ay:
+        return False
+    return True
+
+
+# ---------- ② 向量化 + 降级 ----------
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    if not a or not b:
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def _embed(texts: list[str]) -> Optional[list[list[float]]]:
+    """调 2 号 embed_texts()；失败（RuntimeError 等）返回 None 让调用方降级"""
+    try:
+        cfg = _load_config()
+        vectors = embed_texts(
+            texts,
+            timeout=float(cfg["embed_timeout"]),
+            batch_size=int(cfg["embed_batch_size"]),
+        )
+        if len(vectors) == len(texts) and all(v for v in vectors):
+            return vectors
+    except Exception:
+        # 降级路径：embedding 不可用 -> 关键词检索（7 号注意事项给 3 号留的降级）
+        pass
+    return None
+
+
+def _keyword_scores(query: str, pool: list[dict]) -> list[float]:
+    """
+    降级打分：命中词数 / 候选关键词总数，归一到 0~1。
+    注意分数口径与余弦相似度不同，仅作兜底，不影响主流程分级逻辑。
+    """
+    q = _norm(query)
+    scores: list[float] = []
+    for row in pool:
+        kws = _dedupe_keywords([_norm(k) for k in row.get("keywords", "").split(";")])
+        syn = _dedupe_keywords([_norm(k) for k in row.get("synonyms", "").split(";")])
+        pool_words = kws + syn
+        hits = [k for k in pool_words if k and k in q]
+        scores.append(min(1.0, len(hits) / max(1, len(pool_words))))
+    return scores
+
+
+def _rank(query: str, pool: list[dict]) -> list[tuple[dict, float]]:
+    """对候选按相关性排序：语义相似度为主，失败降级关键词"""
+    if not pool:
+        return []
+    vectors = _embed([query] + [r.get("question", "") for r in pool])
+    if vectors is not None:
+        qv = vectors[0]
+        scores = [_cosine(qv, v) for v in vectors[1:]]
+    else:
+        scores = _keyword_scores(query, pool)
+    pairs = list(zip(pool, scores))
+    pairs.sort(key=lambda x: -x[1])
+    return pairs
+
+
+# ---------- ⑤ 过期判定 ----------
+
+def _has_expired_match(query: str, category_id: str, today: date) -> bool:
+    """
+    同主题已过期条目：status=active 且 valid_until < 今天，同 category_id，
+    keywords 与 query 有子串交集（注①，不依赖弱相关阈值，第 466 行）。
+    """
+    if not category_id:
+        return False
+    q = _norm(query)
+    for row in _load_faq():
+        if row.get("category", "").strip() != category_id:
+            continue
+        if row.get("status", "").strip() != "active":
+            continue
+        valid_until = row.get("valid_until", "").strip()
+        if not valid_until or valid_until >= today.isoformat():
+            continue
+        if any(_norm(k) and _norm(k) in q for k in row.get("keywords", "").split(";")):
+            return True
+    return False
+
+
+def _to_top3(row: dict, score: float) -> dict:
+    return {
+        "faq_id": row.get("faq_id", "").strip(),
+        "score": round(float(score), 4),
+        "question": row.get("question", "").strip(),
+        "answer": row.get("answer", "").strip(),
+        "source_title": row.get("source_title", "").strip(),
+        "source_url": row.get("source_url", "").strip(),
+    }
+
+
+# ---------- 对外唯一入口 ----------
+
+def search(query: str) -> dict:
+    """
+    检索总入口。query 必须是 4 号步骤②补全后的问句。
+    返回 {"level": "strong|weak|miss|expired", "top3": [...]}。
+    """
+    if not query or not query.strip():
+        return {"level": "miss", "top3": []}
+
+    cfg = _load_config()
+    threshold = float(cfg["strong_threshold"])
+    top_k = int(cfg["top_k"])
+    today = date.today()
+    academic_year = _current_academic_year(today)
+
+    category_id, _ = _decide_category(query)
+    faq = _load_faq()
+
+    # 主类候选（四层过滤）
+    pool = [
+        r for r in faq
+        if r.get("category", "").strip() == category_id and _passes_baseline(r, today, academic_year)
+    ] if category_id else []
+    ranked = _rank(query, pool)
+
+    # ④ 相邻类别召回：主类无强相关时（第 210 行）
+    if category_id and (not ranked or ranked[0][1] < threshold):
+        cat_row = next(
+            (r for r in _load_categories() if r["category_id"].strip() == category_id), None
+        )
+        adjacent = [
+            c.strip() for c in (cat_row or {}).get("adjacent_categories", "").split(";") if c.strip()
+        ]
+        extra = [
+            r for r in faq
+            if r.get("category", "").strip() in adjacent and _passes_baseline(r, today, academic_year)
+        ]
+        if extra:
+            merged = {r["faq_id"]: (r, s) for r, s in ranked}
+            for row, score in _rank(query, extra):
+                merged.setdefault(row["faq_id"], (row, score))
+            ranked = sorted(merged.values(), key=lambda x: -x[1])
+
+    # ⑤ 分级
+    best = ranked[0][1] if ranked else 0.0
+    if best >= threshold:
+        level = "strong"
+    elif _has_expired_match(query, category_id, today):
+        level = "expired"
+    else:
+        level = "weak" if ranked else "miss"
+
+    return {"level": level, "top3": [_to_top3(r, s) for r, s in ranked[:top_k]]}
+
+
+if __name__ == "__main__":
+    # 自测入口：LLM_MOCK=1 可无 Key 跑通；演示/报告不用 mock 结果
+    demo = "宿舍电费怎么充值？"
+    print("query:", demo)
+    print("result:", search(demo))
