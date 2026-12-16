@@ -16,6 +16,7 @@ src/storage.py
 4. update_ticket_status 只接受 pending/assigned/replied/closed，非法抛 ValueError；
 5. list_faq_by_category 只返回 [{"question": "..."}]，
    过滤 status=active、未过期、学年匹配；不返回 faq_id/answer。
+6. list_recent_feedback 只读返回某会话最近反馈，供 4 号判断连续两次差评转人工；不返回 faq_id。   
 """
 import csv
 import logging
@@ -462,3 +463,58 @@ def list_faq_by_category(category_id: str) -> List[Dict[str, str]]:
         return []
 
     return result
+
+
+def list_recent_feedback(session_id: str, limit: int = 2) -> List[Dict[str, str]]:
+    """
+    读取某会话最近 limit 条反馈，按写入时间倒序（最新在前）。
+    供 4 号在 handle_user_query 开头判断“连续两次差评且原因为答非所问”。
+    只读；文件不存在或为空返回 []。
+    每项返回：session_id / message_id / rating / reason / created_at。
+    不返回 faq_id，避免内部编码扩散。
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return []
+
+    try:
+        limit_val = int(limit)
+    except (TypeError, ValueError):
+        limit_val = 2
+    if limit_val <= 0:
+        return []
+
+    path = _feedback_csv()
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+
+    with _LOCK:
+        rows = _read_rows(path)
+
+    session_rows = [
+        r for r in rows
+        if str(r.get("session_id", "")).strip() == sid
+    ]
+    if not session_rows:
+        return []
+
+    # 文件是追加写的，后写的更新；先按 created_at 倒序，再按原行逆序兜底
+    indexed = list(enumerate(session_rows))
+    indexed.sort(
+        key=lambda item: (
+            str(item[1].get("created_at", "")).strip(),
+            item[0],
+        ),
+        reverse=True,
+    )
+
+    result: List[Dict[str, str]] = []
+    for _, r in indexed[:limit_val]:
+        result.append({
+            "session_id": str(r.get("session_id", "")).strip(),
+            "message_id": str(r.get("message_id", "")).strip(),
+            "rating": str(r.get("rating", "")).strip(),
+            "reason": str(r.get("reason", "")).strip(),
+            "created_at": str(r.get("created_at", "")).strip(),
+        })
+    return result    
