@@ -3,11 +3,9 @@ import uuid
 from src.tools import handle_user_query
 
 st.set_page_config(page_title="校园智能客服", page_icon="🎓")
-
-# ========== 页面顶部锚点 ==========
 st.html('<div id="top"></div>')
 
-# ========== P2 多会话管理初始化 ==========
+# ========== 会话状态初始化 ==========
 if "session_pool" not in st.session_state:
     first_id = str(uuid.uuid4())
     st.session_state.session_pool = {
@@ -21,11 +19,6 @@ if "session_pool" not in st.session_state:
     }
     st.session_state.current_session_key = first_id
 
-current_key = st.session_state.current_session_key
-current_session = st.session_state.session_pool[current_key]
-st.session_state.session_id = current_session["session_id"]
-st.session_state.messages = current_session["messages"]
-
 # ========== 侧边栏 ==========
 with st.sidebar:
     st.header("🎓 校园智能客服")
@@ -38,59 +31,72 @@ with st.sidebar:
     """)
     st.divider()
 
-    # 【原生a标签锚链接！无JS，浏览器原生跳转】
+    # 两个跳转按钮，紧挨着，间距变小，去掉多余margin
     st.markdown("""
-    <a href="#top" style="display:block;width:100%;text-align:center;padding:6px;border:1px solid #ccc;border-radius:6px;text-decoration:none;color:black;margin-bottom:8px;">⬆️ 返回页面顶部</a>
-    <a href="#chat-bottom-anchor" style="display:block;width:100%;text-align:center;padding:6px;border:1px solid #ccc;border-radius:6px;text-decoration:none;color:black;">⬇️ 跳到对话底部</a>
+    <a href="#top" style="display:block;width:100%;text-align:center;padding:6px;border:1px solid #ccc;border-radius:6px;text-decoration:none;color:black;margin:0 0 4px 0;">⬆️ 返回页面顶部</a>
+    <a href="#chat-bottom-anchor" style="display:block;width:100%;text-align:center;padding:6px;border:1px solid #ccc;border-radius:6px;text-decoration:none;color:black;margin:0;">⬇️ 跳到对话底部</a>
     """, unsafe_allow_html=True)
-
     st.divider()
 
-    # P2 新建会话
+    # 新建按钮，这里直接生成，生成完立刻切过去 + rerun，点一下立刻出现
     if st.button("➕ 新建对话会话"):
+        exist_nums = []
+        for item in st.session_state.session_pool.values():
+            try:
+                num = int(item["name"].replace("会话 ", ""))
+                exist_nums.append(num)
+            except Exception:
+                pass
+        new_num = max(exist_nums) + 1 if exist_nums else 1
         new_key = str(uuid.uuid4())
         st.session_state.session_pool[new_key] = {
-            "name": f"会话 {len(st.session_state.session_pool)+1}",
+            "name": f"会话 {new_num}",
             "session_id": str(uuid.uuid4()),
             "messages": [
                 {"role": "assistant", "content": "你好！我是校园智能助手，有什么校园相关问题可以问我。"}
             ]
         }
         st.session_state.current_session_key = new_key
-        st.rerun()
+        st.rerun()  # 重点：新建完成直接刷新页面，马上看到新会话
 
-    # P2 会话切换单选框
+    # 紧贴切换会话，无多余分隔线
     session_names = {k: v["name"] for k, v in st.session_state.session_pool.items()}
     selected_key = st.radio("切换会话", options=list(session_names.keys()), format_func=lambda k: session_names[k])
     if selected_key != st.session_state.current_session_key:
         st.session_state.current_session_key = selected_key
         st.rerun()
 
-    # P2 导出当前会话记录按钮
-    st.divider()
-    export_text = "# 校园客服对话记录\n\n"
-    for msg in st.session_state.messages:
-        role_txt = "👤 用户" if msg["role"] == "user" else "🤖 助手"
-        export_text += f"## {role_txt}\n{msg['content']}\n\n"
-    st.download_button(
-        label="💾 导出当前对话(.md)",
-        data=export_text,
-        file_name="chat_record.md",
-        mime="text/markdown"
-    )
 
-# 主页面
+current_key = st.session_state.current_session_key
+current_session = st.session_state.session_pool[current_key]
+st.session_state.session_id = current_session["session_id"]
+st.session_state.messages = current_session["messages"]
+
+# ========== 主页面 ==========
 st.title("🎓 校园智能客服")
 st.caption("5号前端界面｜P0+P1+P2完整版本，遵循需求v2.3")
 
-# 清空当前会话对话（P0原有功能）
+# 导出按钮
+export_text = "# 校园客服对话记录\n\n"
+for msg in st.session_state.messages:
+    role_txt = "👤 用户" if msg["role"] == "user" else "🤖 助手"
+    export_text += f"## {role_txt}\n{msg['content']}\n\n"
+st.download_button(
+    label="💾 导出当前对话(.md)",
+    data=export_text,
+    file_name="chat_record.md",
+    mime="text/markdown"
+)
+st.divider()
+
+# 清空会话
 if st.button("🗑️ 清空【当前会话】对话"):
     st.session_state.session_pool[current_key]["messages"] = [
         {"role": "assistant", "content": "你好！我是校园智能助手，有什么校园相关问题可以问我。"}
     ]
     st.rerun()
 
-# 渲染历史消息
+# 渲染消息
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
@@ -107,10 +113,9 @@ for msg in st.session_state.messages:
             tk = msg["ticket_info"]
             st.info(f"📋 已为你提交人工工单 | 工单ID：{tk.get('ticket_id','')}，原因：{tk.get('trigger_reason_text','')}")
 
-# 对话底部锚点
 st.html('<div id="chat-bottom-anchor"></div>')
 
-# 用户输入框
+# 输入框
 user_input = st.chat_input("在这里输入你的校园相关问题：")
 if user_input:
     if not user_input.strip():
@@ -165,5 +170,4 @@ if user_input:
                             st.markdown(f"- [{title}]({url})")
                 if transfer_ticket:
                     st.info(f"📋 已为你提交人工工单 | 工单ID：{transfer_ticket.get('ticket_id','')}，原因：{transfer_ticket.get('trigger_reason_text','')}")
-
             st.session_state.session_pool[current_key]["messages"].append(new_msg)

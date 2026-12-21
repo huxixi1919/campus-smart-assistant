@@ -1,3 +1,0 @@
-﻿ticket_id,session_id,original_question,rewritten_question,category,dept_id,top3_ids,top3_scores,answer_given,trigger_reason,created_at,status,assigned_to,reply_due_at,note
-T20261220175915a126,42e80eab-44b4-4a08-8b1f-6c77e7ec97f9,分班名单怎么查询？,分班名单怎么查询？,cat_01,dept_stu,,,,boundary_transfer,2026-12-20T17:59:15,pending,,,
-T20261220180212aad9,42e80eab-44b4-4a08-8b1f-6c77e7ec97f9,东海岸第二食堂寒假之后什么时候恢复营业？,东海岸第二食堂寒假之后什么时候恢复营业？,cat_04,dept_zihou,faq_024;faq_019;faq_021,0.6673;0.5108;0.4355,,output_audit_failed,2026-12-20T18:02:12,pending,,,

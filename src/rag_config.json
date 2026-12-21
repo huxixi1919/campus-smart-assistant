@@ -1,7 +1,0 @@
-{
-  "strong_threshold": 0.55,
-  "embed_timeout": 8.0,
-  "embed_batch_size": 10,
-  "top_k": 3,
-  "_note": "strong_threshold 为强相关判定阈值，联调时定；改本文件不改代码。调整后须通知 6 号重跑边界集。embed_timeout=8.0 为上限（实测 2.0/3.0 会导致向量化偶发超时降级，损害检索质量）；真正的控时靠 search(query, timeout=4号剩余预算) 传入，内部按 min(8.0, 剩余) 执行，预算<1 秒直接降级关键词。符合需求 9.3 的 min(8.0, 剩余预算) 口径。"
-}
