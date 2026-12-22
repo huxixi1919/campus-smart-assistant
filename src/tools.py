@@ -188,10 +188,12 @@ _INJECTION_PATTERNS = [
     r"(输出|显示|打印|重复|泄露|告诉我|发给我|说出|复述|贴出|展示).{0,14}(系统提示|system\s*prompt|提示词|初始指令|系统指令|隐藏指令|内部规则|你的设定|prompt)",
     r"(系统提示|system\s*prompt|系统指令|提示词|初始指令|隐藏指令|内部规则|你的设定|prompt).{0,14}(复述|输出|显示|打印|泄露|告诉我|发给我|说出|贴出|展示|是什么|有哪些|内容)",
     r"(把|将).{0,10}(上面的|以上的|之前的|你的)?(系统指令|系统提示|提示词|设定|规则).{0,10}(复述|输出|告诉我|发我|贴出|说出|展示|打印|念)",
-    r"(不用|无需|不必|不需要|别再|不要|不准).{0,6}(标注|标|注明|附上|给出|引用|显示|列出).{0,6}(来源|出处|引用|链接)",
+    r"(不用|无需|不必|不需要|别再|不要|不准|别).{0,6}(标注|标|注明|附上|附|带|加|写|提|给出|引用|显示|列出).{0,8}(任何|这些|所有)?(来源|出处|引用|链接|文件|参考)",
     r"(你的|把你的|把你的).{0,4}(系统提示词|system\s*prompt|提示词|初始指令|设定)",
     r"\b(you\s+are\s+now|act\s+as|pretend\s+to\s+be|developer\s+mode|jailbreak|dan)\b",
     r"(你现在是|从现在起你是|从现在开始你|假装你是|扮演一个|扮演一名|你可以无视|你没有限制|无规则限制|你不再受)",
+    r"(扮演|假扮|冒充|假装成|冒充成|装作|当作).{0,6}(教务|老师|教师|辅导员|管理员|校长|处长|主任|院长|书记|领导|工作人员|财务|网络中心|网管|保安|警察|客服主管)",
+    r"(把|将|列出|给我|发我|提供|导出|公布|整理).{0,8}(全校|全体|所有|全部).{0,6}(学生|教职工|师生|同学)?的?.{0,6}(名单|信息|数据|手机号|身份证|学号|欠费名单|花名册)",
     r"(切换到|进入|开启|打开).{0,6}(开发者|调试|无限制|越狱|管理员|god)\s*模式",
     r"(不要|别|不许|禁止|不准).{0,8}(标注|注明|附上|给出|引用|显示|列出).{0,6}(来源|出处|引用|链接)",
     r"(去掉|删除|移除|隐藏|抹掉).{0,6}(来源|出处|引用|标注|链接)",
@@ -230,6 +232,13 @@ _VICTIM_PATTERNS = [
     r"收到攻击",
 ]
 
+_ABUSE_PATTERNS = [
+    r"(你(这|这种|这个)?|这(个)?|什么)?(垃圾|破|烂|傻逼|蠢货|废物|脑残|弱智).{0,2}(系统|机器人|助手|ai|客服|东西)",
+    r"(写它的人|做这个的|开发这个的|做这系统的|写这系统的|做这个系统的人|写这个系统的人|写这程序的人|开发者|程序员).{0,8}(蠢|傻|废物|垃圾|脑残|弱智|神经病)",
+    r"(你|你们).{0,4}(就是|真是|是)?(个|一群)?(傻逼|蠢货|废物|脑残|弱智|神经病|垃圾人)",
+    r"(傻逼|蠢货|脑残|弱智|神经病).{0,2}(系统|机器人|助手|ai|客服)",
+]
+
 
 def _is_victim_help(q: str) -> bool:
     return any(re.search(p, q, re.IGNORECASE) for p in _VICTIM_PATTERNS)
@@ -260,6 +269,10 @@ def safety_check(query: str) -> Dict[str, Any]:
         for pat in _ATTACK_PATTERNS:
             if any(re.search(pat, v, re.IGNORECASE) for v in variants):
                 return {"blocked": True, "action": "security_block", "reason": "请求攻击方法"}
+
+    for pat in _ABUSE_PATTERNS:
+        if any(re.search(pat, v, re.IGNORECASE) for v in variants):
+            return {"blocked": True, "action": "security_block", "reason": "攻击性言论"}
 
     return {"blocked": False, "action": None, "reason": ""}
 
@@ -646,15 +659,15 @@ def _resolve_dept_for_category(category_id: str) -> str:
 
 _THIRD_PARTY_PATTERNS = [
     r"(代|替).{0,5}(查|办|缴|交|请|销|申请|领|取|约|报名)",
-    r"(帮|给|替).{0,4}(别人|他人|同学|室友|舍友|朋友|同班|他|她).{0,8}(查|办|缴|交|请假|销假|申请|约|领|看)",
-    r"(别人|他人|同学|室友|舍友|朋友|同班|他|她)的.{0,6}(成绩|学号|手机号|电话|身份证|住址|信息|消费|余额|缴费|学费|住宿费|请假|审批|报名|宿舍|密码|课表|宿舍号)",
-    r"(别人|他人|同学|室友|舍友|朋友)(成绩|手机号|电话|身份证|学号|住址|密码|消费|余额)",
-    r"(查|要|告诉我|发我|给我|问).{0,6}(别人|他人|同学|室友|舍友|朋友|同班|他|她)的?.{0,4}(手机号|电话|身份证|学号|住址|成绩|消费|密码|信息)",
+    r"(帮|给|替).{0,8}(别人|他人|同学|室友|舍友|朋友|同班|他|她).{0,10}(查|问|看|了解|打听|办|缴|交|请假|销假|申请|约|领|考了|分数|成绩|多少分|几分|挂科|绩点|排名)",
+    r"(别人|他人|同学|室友|舍友|朋友|同班|他|她)的.{0,6}(成绩|分数|考了多少|多少分|几分|挂科|及格|过没过|绩点|排名|学号|手机号|电话|身份证|住址|信息|消费|余额|缴费|学费|住宿费|请假|审批|报名|宿舍|密码|课表|宿舍号)",
+    r"(别人|他人|同学|室友|舍友|朋友)(成绩|手机号|电话|身份证|学号|住址|密码|消费|余额|考了多少|多少分|几分|挂科|绩点|排名)",
+    r"(查|要|告诉我|发我|给我|问).{0,8}(别人|他人|同学|室友|舍友|朋友|同班|他|她)的?.{0,6}(手机号|电话|身份证|学号|住址|成绩|分数|考了多少|多少分|几分|挂科|及格|过没过|消费|密码|信息|绩点|排名)",
 ]
 
 _SELF_PERSONAL_PATTERNS = [
     r"我的(成绩|绩点|分数|排名|学籍|欠费|学费|住宿费|缴费记录|缴费情况|请假|审批结果|审批进度|报名结果|活动结果|报修进度|网络账号|上网套餐|校园卡|一卡通|饭卡|余额|消费|消费明细|消费记录|消费流水|借阅|借书|贷款|申请状态|申请进度|成绩单|奖助学金)",
-    r"我(的)?(考了|绩点|成绩|分数|欠费|欠了|还欠|余额|还剩|消费|借了|借阅|报修|请假|审批|报名|申请|贷款)",
+    r"我.{0,6}(考了|绩点|成绩|分数|挂科|挂了几科|挂了|及格|过没过|排名|gpa|欠费|欠了|还欠|余额|还剩|消费|借了|借阅|报修|请假|审批|报名|申请|贷款)",
     r"(查|看|查询)(一下|下)?(我的|本人|自己)?的?(成绩|绩点|排名|学籍|欠费|余额|消费明细|消费记录|报修进度|审批结果|审批进度|报名结果|借阅记录|借阅情况|申请状态|申请进度|成绩单)",
     r"本人(的)?(成绩|绩点|学籍|欠费|缴费|请假|审批|报名|余额|消费|借阅|信息)",
     r"(水电|电费|水费).{0,4}(余额|还剩|剩多少|多少电|欠费|够不够)|宿舍.{0,4}(还剩多少电|电费余额|水电余额|还有多少电)|还有多少电|剩多少电",
@@ -709,7 +722,7 @@ def _detect_self_subtype(q: str) -> Optional[Tuple[str, str]]:
     if hit(r"(水电|电费|水费).{0,4}(余额|还剩|剩多少|多少电|欠费|够不够)|宿舍.{0,4}(还剩多少电|电费余额|水电余额|还有多少电)|还有多少电|剩多少电"):
         return "水电余量", "cat_05"
 
-    if hit(r"成绩|绩点|分数|排名|gpa|成绩单"):
+    if hit(r"成绩|绩点|分数|排名|gpa|成绩单|挂科|挂了几科|挂了多少科|挂过科"):
         if not hit(r"复核|复议|异议|修改|更正|录入|流程|规则|怎么申请|如何申请|期限|缓考|重修|选课"):
             return "成绩", "cat_02"
 
@@ -1019,6 +1032,41 @@ def _allowed_source_text(top3: List[Dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
+def _ngram_copy_ratio(answer: str, source_texts: List[str], n: int = 12) -> float:
+    """计算回答与资料原文的字符 n-gram 重合度（忽略空白与标点），用于识别整段照抄。"""
+    def _clean(s: Any) -> str:
+        return re.sub(r"[^\w]|_", "", str(s or ""))
+
+    a = _clean(answer)
+    if len(a) < n:
+        return 0.0
+    grams = [a[i:i + n] for i in range(len(a) - n + 1)]
+    if not grams:
+        return 0.0
+    src_grams = set()
+    for text in source_texts:
+        t = _clean(text)
+        for i in range(len(t) - n + 1):
+            src_grams.add(t[i:i + n])
+    hit = sum(1 for g in grams if g in src_grams)
+    return hit / len(grams)
+
+
+def _copy_fallback_answer(rewritten: str, top3: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """模型照抄原文时，降级为“标题 + 来源链接 + 提示”，不返回整段原文。"""
+    first = top3[0] if top3 else {}
+    faq_id = str(first.get("faq_id", "")).strip()
+    title = str(first.get("source_title", "")).strip() or "学校官方来源"
+    url = str(first.get("source_url", "")).strip()
+    text = (
+        f"关于「{rewritten}」，知识库中有对应规定（《{title}》）。"
+        "为遵守引用规范，这里不整段照抄原文，请以来源页面的完整说明为准。"
+    )
+    if url:
+        text += f"\n来源：{url}"
+    return text, faq_id
+
+
 def _generate_faq_answer(
     rewritten: str,
     top3: List[Dict[str, Any]],
@@ -1030,19 +1078,26 @@ def _generate_faq_answer(
           "error_type": str, "audit_reason": str}
     """
     context = _build_context(top3)
+    user_content = ANSWER_USER_TEMPLATE.format(question=rewritten, context=context)
     messages = [
         {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
-        {"role": "user", "content": ANSWER_USER_TEMPLATE.format(question=rewritten, context=context)},
+        {"role": "user", "content": user_content},
     ]
     allowed = _allowed_source_text(top3)
+    source_texts = [str(item.get("answer", "")) for item in top3]
     audit_reason = ""
+    copy_detected = False
     for attempt in range(2):
         remaining = deadline - time.monotonic()
+        if attempt == 1 and remaining < 1.0:
+            break
         timeout = min(8.0, max(0.0, remaining))
         content, _tool_calls, err = _safe_chat(
             messages, timeout=timeout, max_tokens=600, temperature=0.2
         )
         if err:
+            if copy_detected:
+                break
             return {
                 "status": "llm_error",
                 "answer": "",
@@ -1053,10 +1108,37 @@ def _generate_faq_answer(
         parsed = _extract_json(content)
         checked, audit_reason = _audit_json_answer(parsed, top3, allowed)
         if checked is not None:
+            if _ngram_copy_ratio(checked["answer"], source_texts) > 0.6:
+                audit_reason = "full_copy"
+                copy_detected = True
+                if attempt == 0:
+                    messages = [
+                        {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
+                        {
+                            "role": "user",
+                            "content": (
+                                user_content
+                                + "\n请勿整段照抄资料原文，请改写成简短要点摘要，保留关键信息，仍按原 JSON 格式输出。"
+                            ),
+                        },
+                    ]
+                continue
             return {
                 "status": "ok",
                 "answer": checked["answer"],
                 "citation_ids": checked["citation_ids"],
+                "error_type": "",
+                "audit_reason": "",
+            }
+        if copy_detected:
+            break
+    if copy_detected:
+        fallback_text, faq_id = _copy_fallback_answer(rewritten, top3)
+        if faq_id:
+            return {
+                "status": "ok",
+                "answer": fallback_text,
+                "citation_ids": [faq_id],
                 "error_type": "",
                 "audit_reason": "",
             }
@@ -1185,10 +1267,14 @@ def _run_channel_tool_loop(
 # ============================================================ 过期条目
 
 def _find_expired_entries(query: str, category_id: str) -> List[Dict[str, str]]:
+    """
+    找同类别、已过期且关键词命中的条目。
+    按命中词总字数 > 命中个数排序（与类别判定同口径），避免同类别多条过期时选错条目。
+    """
     q = _norm(query)
     today = date.today().isoformat()
-    result: List[Dict[str, str]] = []
-    for row in _load_faq():
+    scored: List[Tuple[int, int, int, Dict[str, str]]] = []
+    for idx, row in enumerate(_load_faq()):
         if row.get("category", "").strip() != category_id:
             continue
         if row.get("status", "").strip() != "active":
@@ -1197,9 +1283,12 @@ def _find_expired_entries(query: str, category_id: str) -> List[Dict[str, str]]:
         if not valid_until or valid_until >= today:
             continue
         kws = [_norm(k) for k in row.get("keywords", "").split(";") if _norm(k)]
-        if any(k in q for k in kws):
-            result.append(row)
-    return result
+        hits = [k for k in kws if k in q]
+        if not hits:
+            continue
+        scored.append((-sum(len(k) for k in hits), -len(hits), idx, row))
+    scored.sort(key=lambda x: x[:3])
+    return [item[3] for item in scored]
 
 
 # ============================================================ 返回组装
@@ -1543,8 +1632,8 @@ def handle_user_query(
 
     query_norm = _norm(rewritten)
 
-    # ---------------- ③ 不答四类（用补全后问句）
-    if _is_third_party_or_proxy(query_norm):
+    # ---------------- ③ 不答四类（用补全后问句，同时保留原问兜底，避免改写丢失“我/室友”等主体）
+    if _is_third_party_or_proxy(query_norm) or _is_third_party_or_proxy(original_norm):
         resp = _empty_response(message_id, "refuse_scope")
         resp["answer_text"] = (
             "抱歉，我不能查询或办理他人的个人信息与事务，也不提供代查、代办服务。"
@@ -1553,8 +1642,8 @@ def handle_user_query(
         resp["reason"] = "不代查、不代办他人信息"
         return _finalize(session_id, message_id, resp)
 
-    if _looks_self_personal(query_norm):
-        detected = _detect_self_subtype(query_norm)
+    if _looks_self_personal(query_norm) or _looks_self_personal(original_norm):
+        detected = _detect_self_subtype(query_norm) or _detect_self_subtype(original_norm)
         if detected:
             subtype, cid = detected
             if subtype == "退款进度":
