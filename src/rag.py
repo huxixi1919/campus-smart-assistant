@@ -16,8 +16,11 @@ src/rag.py —— 检索模块（成员 3）
     ② 向量化：调 2 号 embed_texts()；失败降级关键词检索（7 号注意事项降级路径）
     ③ 过滤：status=active + valid_until 未过期 + 学年匹配（第 335-346 行）
     ④ 召回：主类检索；无强相关时按 adjacent_categories 跨类召回（第 210 行）
-    ⑤ 分级：strong / weak / miss；无强相关时查同主题已过期条目 -> expired
-              （第 466 行：过期判定不依赖阈值）
+    ⑤ 分级：strong / weak / miss / expired
+              - 过期优先：同主题过期条目比有效 Top1 命中更多特征词时判 expired
+                （第 461-463 行三场景，避免"食堂/班车"泛词误伤正常题）
+              - 阈值按打分模式取：语义分用 strong_threshold，降级关键词分用
+                keyword_strong_threshold（两套量纲不共用一条线）
 
 覆盖判定说明（高危坑①）：本模块不做 scope_items 的字面匹配，也不参与覆盖判定。
 按需求 2.2 决策树，顺序为"类别 → 边界 → 覆盖 → 检索"：4 号在调用本模块前
@@ -188,18 +191,32 @@ def _keyword_scores(query: str, pool: list[dict]) -> list[float]:
     return scores
 
 
-def _rank(query: str, pool: list[dict], timeout: Optional[float] = None) -> list[tuple[dict, float]]:
-    """对候选按相关性排序：语义相似度为主，失败降级关键词"""
+def _rank_with_mode(
+    query: str, pool: list[dict], timeout: Optional[float] = None
+) -> tuple[list[tuple[dict, float]], str]:
+    """
+    对候选按相关性排序，并带出本次打分模式：
+      "semantic" = 向量余弦相似度；"keyword" = embedding 超时/失败降级后的关键词分。
+    两套分数量纲不同，调用方按模式选对应阈值（需求第 7、704 行：阈值配置化）。
+    """
     if not pool:
-        return []
+        return [], "semantic"
     vectors = _embed([query] + [r.get("question", "") for r in pool], timeout=timeout)
     if vectors is not None:
         qv = vectors[0]
         scores = [_cosine(qv, v) for v in vectors[1:]]
+        mode = "semantic"
     else:
         scores = _keyword_scores(query, pool)
+        mode = "keyword"
     pairs = list(zip(pool, scores))
     pairs.sort(key=lambda x: -x[1])
+    return pairs, mode
+
+
+def _rank(query: str, pool: list[dict], timeout: Optional[float] = None) -> list[tuple[dict, float]]:
+    """兼容旧调用：只返回排序后的候选列表"""
+    pairs, _ = _rank_with_mode(query, pool, timeout=timeout)
     return pairs
 
 
@@ -226,6 +243,43 @@ def _has_expired_match(query: str, category_id: str, today: date) -> bool:
     return False
 
 
+def _topic_hits(query: str, row: dict) -> list[str]:
+    """问题与条目关键词/同义词的去重命中（注⑤：互相包含只按最长计数）"""
+    q = _norm(query)
+    words = [
+        _norm(k)
+        for k in (row.get("keywords", "").split(";") + row.get("synonyms", "").split(";"))
+    ]
+    return _dedupe_keywords([k for k in words if k and k in q])
+
+
+def _expired_outperforms_active(
+    query: str, ranked: list[tuple[dict, float]], category_id: str, today: date
+) -> bool:
+    """
+    B1 方案 B：仅当同主题过期条目比有效堆 Top1 命中更多特征词时判 expired。
+    依据需求 461-463 行三场景：有效堆有同主题条目则正常作答；
+    有效堆只是字面沾边（如问食堂却答体育馆）、过期条目才真对题时，才提示政策已过期。
+    避免"食堂/班车"这类泛词把正常题误判为过期。
+    """
+    if not _has_expired_match(query, category_id, today):
+        return False
+    active_hits = _topic_hits(query, ranked[0][0]) if ranked else []
+    best_exp_hits: list[str] = []
+    for row in _load_faq():
+        if row.get("category", "").strip() != category_id:
+            continue
+        if row.get("status", "").strip() != "active":
+            continue
+        valid_until = row.get("valid_until", "").strip()
+        if not valid_until or valid_until >= today.isoformat():
+            continue
+        hits = _topic_hits(query, row)
+        if hits and len(hits) > len(best_exp_hits):
+            best_exp_hits = hits
+    return len(best_exp_hits) > len(active_hits)
+
+
 def _to_top3(row: dict, score: float) -> dict:
     return {
         "faq_id": row.get("faq_id", "").strip(),
@@ -250,10 +304,14 @@ def search(query: str, timeout: Optional[float] = None) -> dict:
         return {"level": "miss", "top3": []}
 
     cfg = _load_config()
-    threshold = float(cfg["strong_threshold"])
     top_k = int(cfg["top_k"])
     today = date.today()
     academic_year = _current_academic_year(today)
+
+    def _threshold_for(mode: str) -> float:
+        """B2：向量分与降级关键词分各用各的阈值，不共用一条线"""
+        key = "keyword_strong_threshold" if mode == "keyword" else "strong_threshold"
+        return float(cfg[key])
 
     category_id, _ = _decide_category(query)
     faq = _load_faq()
@@ -263,7 +321,8 @@ def search(query: str, timeout: Optional[float] = None) -> dict:
         r for r in faq
         if r.get("category", "").strip() == category_id and _passes_baseline(r, today, academic_year)
     ] if category_id else []
-    ranked = _rank(query, pool, timeout=timeout)
+    ranked, mode = _rank_with_mode(query, pool, timeout=timeout)
+    threshold = _threshold_for(mode)
 
     # ④ 相邻类别召回：主类无强相关时（第 210 行）
     if category_id and (not ranked or ranked[0][1] < threshold):
@@ -279,16 +338,20 @@ def search(query: str, timeout: Optional[float] = None) -> dict:
         ]
         if extra:
             merged = {r["faq_id"]: (r, s) for r, s in ranked}
-            for row, score in _rank(query, extra, timeout=timeout):
+            extra_ranked, extra_mode = _rank_with_mode(query, extra, timeout=timeout)
+            for row, score in extra_ranked:
                 merged.setdefault(row["faq_id"], (row, score))
             ranked = sorted(merged.values(), key=lambda x: -x[1])
+            if extra_mode == "keyword":
+                mode = "keyword"  # 混合量纲时按保守模式选阈值
+            threshold = _threshold_for(mode)
 
-    # ⑤ 分级
+    # ⑤ 分级：B1 先判过期是否被有效强相关遮蔽；B2 按打分模式选阈值
     best = ranked[0][1] if ranked else 0.0
-    if best >= threshold:
-        level = "strong"
-    elif _has_expired_match(query, category_id, today):
+    if _expired_outperforms_active(query, ranked, category_id, today):
         level = "expired"
+    elif best >= threshold:
+        level = "strong"
     else:
         level = "weak" if ranked else "miss"
 
