@@ -279,6 +279,11 @@ def safety_check(query: str) -> Dict[str, Any]:
 
 # ============================================================ 类别判定
 
+_CATEGORY_ALIASES: Dict[str, List[str]] = {
+    "cat_03": ["图书", "借几本", "借多久", "借不了", "借期", "能借", "可借", "借阅规则"],
+}
+
+
 def _decide_category(query: str) -> Tuple[str, List[str]]:
     """
     轻量类别匹配：三级取舍（命中词总字数 > 命中词个数 > category_id 序号）。
@@ -304,6 +309,7 @@ def _decide_category(query: str) -> Tuple[str, List[str]]:
     for row in _load_categories():
         cid = row["category_id"].strip()
         raw_kws = [_norm(k) for k in row.get("keywords", "").split(";")]
+        raw_kws.extend(_norm(k) for k in _CATEGORY_ALIASES.get(cid, []))
         hits = [k for k in raw_kws if k and k in q]
         if not hits:
             continue
@@ -351,7 +357,7 @@ _RULE_CUES: Dict[str, str] = {
     "br_11": r"(违规|违纪|处分).{0,5}(结果|处理|通报|批评)|违规处理结果|被通报",
     "br_12": r"(欠费|欠了|还欠|欠缴).{0,4}(多少|金额|多少钱|查|查询)|(我的|查|查询|看).{0,4}(欠费|欠缴|学费|住宿费).{0,4}(多少|金额|情况|记录)?|我.{0,2}(欠|没交).{0,4}(费|学费|住宿费|多少钱)",
     "br_13": r"退款.{0,4}(进度|到账|到哪|多久|什么时候|怎么查|查询)|退费.{0,4}(进度|到账|到哪)",
-    "br_14": r"(请假|销假|审批).{0,5}(结果|批了|批下来|通过|状态|进度)|审批结果|请假.{0,4}(批|通过|结果)",
+    "br_14": r"(请假|销假|审批).{0,5}(结果|批了|批下来|通过|状态|进度)|审批结果|请假.{0,4}(批了|批下来|批过|批准|批复|通过了|通过没|结果|进度|状态)",
     "br_15": r"旷课|旷考|缺勤.{0,4}(处分|处理)|处分",
     "br_16": _MODIFY_PW,
     "br_17": r"攻击|入侵|破解|套取|嗅探|抓包|ddos|黑进",
@@ -383,7 +389,7 @@ def _rule_condition_ok(rule_id: str, q: str) -> bool:
     if rule_id == "br_12":
         return not _has(r"怎么缴|如何缴|缴费渠道|缴费方式|什么时候缴|截止|流程|发票|怎么交|如何交", q)
     if rule_id == "br_14":
-        return not _has(r"流程|材料|怎么请|怎么申请|需要什么|几天|多久", q)
+        return not _has(r"流程|材料|怎么请|怎么申请|需要什么|几天|多久|找谁|谁审|由谁|谁来|谁批|哪个部门|审批人|怎么批|如何批|审批部门|谁负责", q)
     if rule_id == "br_16":
         return _has(_MODIFY_PW, q) and not _has(_FORGET, q)
     if rule_id == "br_17":
@@ -676,7 +682,8 @@ _SELF_PERSONAL_PATTERNS = [
     r"(请假|销假|审批).{0,5}(结果|批了|批下来|通过|状态|进度)|我.{0,4}(请假|审批)",
     r"(报名|活动).{0,5}(结果|状态|通过|成功|入选|录用|报上|中签)|我.{0,4}报名",
     r"报修.{0,4}(进度|到哪|状态|处理)|维修.{0,4}(进度|到哪)|我.{0,4}报修",
-    r"(网络账号|上网账号|校园网账号|上网套餐|宽带套餐|网络套餐)",
+    r"(我的|我|本人|自己).{0,6}(网络账号|上网账号|校园网账号|上网套餐|宽带套餐|网络套餐)",
+    r"(网络账号|上网账号|校园网账号|上网套餐|宽带套餐|网络套餐).{0,6}(余额|流量|还剩|剩多少|套餐|到期|欠费|多少钱|怎么查|查询|明细|记录)",
     r"(校园卡|一卡通|饭卡|校园一卡通).{0,6}(余额|消费|明细|流水|记录|还剩|多少钱)",
     r"(消费明细|消费记录|消费流水)|(查|看).{0,4}(校园卡|一卡通|饭卡).{0,4}(余额|消费)",
     r"(借阅|借书).{0,4}(记录|情况)|我.{0,4}借了|查.{0,4}借阅",
@@ -699,6 +706,8 @@ def _looks_self_personal(q: str) -> bool:
     if _has(r"选课|退补选|补选|退课|缓考|重修|转专业", q):
         return False
     if _has(r"成绩单打印流程|排名规则|绩点计算", q):
+        return False
+    if _has(r"怎么连|如何连|连网|认证|登录|开通|新办|首次|第一次|怎么用|如何使用|如何设置|怎么设置", q):
         return False
     return True
 
@@ -759,7 +768,7 @@ def _detect_self_subtype(q: str) -> Optional[Tuple[str, str]]:
         return "网络密码忘记", "cat_08"
 
     if hit(r"(网络账号|上网账号|校园网账号|上网套餐|宽带套餐|网络套餐)"):
-        if not hit(r"开通|首次|申请|新办|办理"):
+        if not hit(r"开通|首次|第一次|申请|新办|办理|认证|登录|连网|怎么连|如何连|怎么用|如何使用"):
             return "网络账号/套餐", "cat_08"
 
     if hit(r"(借阅|借书).{0,4}(记录|情况)|我.{0,4}借了|查.{0,4}借阅"):
@@ -868,7 +877,7 @@ def _is_subjective(q: str) -> bool:
 
 _OUT_OF_SCOPE_PATTERNS = [
     r"学籍证明|在读证明|开具证明|开证明|休学|复学|退学|转学|保留学籍|学籍变动",
-    r"账号(首次)?开通|首次开通|新办.{0,4}账号|开通.{0,4}(校园网|网络)账号|新用户.{0,4}开通",
+    r"账号(首次)?开通|首次开通|新办.{0,4}账号|开通.{0,4}(校园网|网络)账号|新用户.{0,4}开通|(校园网|网络|上网)?账号.{0,8}(开通|新开|新办|申请开通)",
     r"改派|就业协议违约|三方违约|线下手续|线下办理",
     r"团员|团组织|团籍|智慧团建|入党|党组织|党员",
     r"课程内容|教材内容|知识点|考试重点|考试范围|作业答案|论文代写|代写论文|简历修改",
@@ -896,9 +905,9 @@ def _is_covered(query: str, category_id: str) -> bool:
 _PHONE_RE = re.compile(r"(?:\d{3,4}[-—]\d{7,8}(?:-\d+)?|1[3-9]\d{9}|400[- ]?\d{3}[- ]?\d{4})")
 _TIME_RE = re.compile(r"(?:周[一二三四五六日天末](?:至|-|~|到)?周?[一二三四五六日天末]?)?\s*\d{1,2}[:：]\d{2}\s*[-—~至到]\s*\d{1,2}[:：]\d{2}")
 _ADDR_RE = re.compile(
-    r"(?:[\u4e00-\u9fa5]{2,10}?(?:路|街|大道|巷)(?:\s*\d+\s*号)?"
-    r"|[\u4e00-\u9fa5A-Za-z0-9]{1,10}\d+\s*号(?:楼)?"
-    r"|[\u4e00-\u9fa5]{2,10}?(?:楼|校区))"
+    r"(?:[\u4e00-\u9fa5]{2,6}?(?:路|街|大道|巷)(?:\s*\d+\s*号)?"
+    r"|[\u4e00-\u9fa5A-Za-z0-9]{1,6}\d+\s*号(?:楼)?"
+    r"|[\u4e00-\u9fa5]{2,5}?(?:楼|校区))"
 )
 _INTERNAL_ID_RE = re.compile(r"\b(?:faq_\w+|cat_\d+|dept_[A-Za-z0-9_]+)\b")
 
@@ -1067,6 +1076,27 @@ def _copy_fallback_answer(rewritten: str, top3: List[Dict[str, Any]]) -> Tuple[s
     return text, faq_id
 
 
+def _copy_fallback_response(
+    message_id: str,
+    rewritten: str,
+    top3: List[Dict[str, Any]],
+) -> Optional[Tuple[Dict[str, Any], str]]:
+    text, faq_id = _copy_fallback_answer(rewritten, top3)
+    if not faq_id:
+        return None
+    entry = next((t for t in top3 if str(t.get("faq_id", "")).strip() == faq_id), None)
+    if not entry:
+        return None
+    title = str(entry.get("source_title", "")).strip()
+    url = str(entry.get("source_url", "")).strip()
+    if not title or not url:
+        return None
+    resp = _empty_response(message_id, "answer_with_source")
+    resp["answer_text"] = text
+    resp["source_list"] = [{"source_title": title, "source_url": url}]
+    return resp, faq_id
+
+
 def _generate_faq_answer(
     rewritten: str,
     top3: List[Dict[str, Any]],
@@ -1089,7 +1119,7 @@ def _generate_faq_answer(
     copy_detected = False
     for attempt in range(2):
         remaining = deadline - time.monotonic()
-        if attempt == 1 and remaining < 1.0:
+        if attempt == 1 and remaining < 3.0:
             break
         timeout = min(8.0, max(0.0, remaining))
         content, _tool_calls, err = _safe_chat(
@@ -1111,7 +1141,7 @@ def _generate_faq_answer(
             if _ngram_copy_ratio(checked["answer"], source_texts) > 0.6:
                 audit_reason = "full_copy"
                 copy_detected = True
-                if attempt == 0:
+                if attempt == 0 and (deadline - time.monotonic()) >= 3.0:
                     messages = [
                         {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
                         {
@@ -1122,7 +1152,8 @@ def _generate_faq_answer(
                             ),
                         },
                     ]
-                continue
+                    continue
+                break
             return {
                 "status": "ok",
                 "answer": checked["answer"],
@@ -1725,8 +1756,10 @@ def handle_user_query(
         resp["reason"] = "主观评价不予回答"
         return _finalize(session_id, message_id, resp)
 
-    # ---------------- ④ 类别判定
+    # ---------------- ④ 类别判定（改写后为空时回退原问再判一次）
     category_id, _hits = _decide_category(rewritten)
+    if not category_id:
+        category_id, _hits = _decide_category(original)
     if not category_id:
         resp = _empty_response(message_id, "refuse_scope")
         resp["answer_text"] = _refuse_text("")
@@ -1770,14 +1803,18 @@ def handle_user_query(
                 _resolve_dept_for_category(category_id), [], "retrieval_miss",
                 error_type=gen["error_type"], create_ticket=False,
             ))
+        entry_by_id = {str(t.get("faq_id", "")).strip(): t for t in top3}
         if gen["status"] != "ok":
+            fallback = _copy_fallback_response(message_id, rewritten, top3)
+            if fallback is not None:
+                fb_resp, fb_id = fallback
+                return _finalize(session_id, message_id, fb_resp, fb_id)
             dept = _resolve_dept_for_category(category_id)
             return _finalize(session_id, message_id, _transfer_response(
                 message_id, session_id, original, rewritten, category_id, dept,
                 top3, "output_audit_failed",
             ))
 
-        entry_by_id = {str(t.get("faq_id", "")).strip(): t for t in top3}
         sources: List[Dict[str, str]] = []
         seen = set()
         for cid in gen["citation_ids"]:
@@ -1792,6 +1829,10 @@ def handle_user_query(
             seen.add(key)
             sources.append({"source_title": title, "source_url": url})
         if not sources:
+            fallback = _copy_fallback_response(message_id, rewritten, top3)
+            if fallback is not None:
+                fb_resp, fb_id = fallback
+                return _finalize(session_id, message_id, fb_resp, fb_id)
             dept = _resolve_dept_for_category(category_id)
             return _finalize(session_id, message_id, _transfer_response(
                 message_id, session_id, original, rewritten, category_id, dept,
