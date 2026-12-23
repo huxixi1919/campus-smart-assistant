@@ -97,15 +97,33 @@ def _dedupe_keywords(keywords: list[str]) -> list[str]:
 
 # ---------- ① 定类 ----------
 
+# 与 4 号 tools.py._CATEGORY_ALIASES 对齐的临时补丁（A 方案）：
+# 3 号不接收 category_id，需与 4 号用同一套别名；后续若改为 B 方案（4 号传入
+# category_id），本表与下方"类别名直呼优先"一并由 4 号统一维护、此处删除。
+_CATEGORY_ALIASES: dict[str, list[str]] = {
+    "cat_03": ["图书", "借几本", "借多久", "借不了", "借期", "能借", "可借", "借阅规则"],
+}
+
+
 def _decide_category(query: str) -> tuple[str, list[str]]:
     """
-    三级取舍定类（需求 2.2 注⑤）：
-      ① 命中关键词总字数多者优先
-      ② 字数相同，命中个数多者优先
-      ③ 仍相同，category_id 序号小者优先（按数值，cat_05 先于 cat_10）
+    三级取舍定类（需求 2.2 注⑤），并与 4 号 tools.py._decide_category 对齐：
+      ① 类别中文名直呼优先（对齐 4 号，对应 2.3 归类规则 1、2）
+      ② 命中关键词总字数多者优先
+      ③ 字数相同，命中个数多者优先
+      ④ 仍相同，category_id 序号小者优先（按数值，cat_05 先于 cat_10）
     返回 (category_id, 命中词列表)；无命中返回 ("", [])。
     """
     q = _norm(query)
+    name_hits = []
+    for row in _load_categories():
+        cname = _norm(row.get("category_name", ""))
+        if cname and cname in q:
+            name_hits.append((len(cname), row["category_id"].strip(), cname))
+    if name_hits:
+        name_hits.sort(key=lambda x: (-x[0], x[1]))
+        return name_hits[0][1], [name_hits[0][2]]
+
     best_cat, best_hits, best_key = "", [], None
     for row in _load_categories():
         cid = row["category_id"].strip()
@@ -113,6 +131,7 @@ def _decide_category(query: str) -> tuple[str, list[str]]:
         # "同类内互相包含只按最长计分"只用于计分去重，不能把短词从命中里删掉，
         # 否则"什么时候选课""图书逾期"这类只用短词的问法会定不了类。
         raw_kws = [_norm(k) for k in row["keywords"].split(";")]
+        raw_kws.extend(_norm(k) for k in _CATEGORY_ALIASES.get(cid, []))
         hits = [k for k in raw_kws if k and k in q]
         if not hits:
             continue
