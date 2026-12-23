@@ -28,6 +28,7 @@ import argparse
 import csv
 import os
 import random
+import re
 import statistics
 import sys
 import time
@@ -78,14 +79,22 @@ class Checker:
     def __init__(self, faq: List[Dict[str, str]], channels: List[Dict[str, str]],
                  boundary: List[Dict[str, str]]):
         self.faq_by_id = {r.get("faq_id", ""): r for r in faq}
+        # 库内基准：来源链接与号码都按「全量数据文本」取，不只看单个字段。
+        # 早期版本只收 faq.source_url 与 channels.phone，会把 channels.source_url
+        # 和写在 note/answer 里的真实号码误判成编造，造成引用正确率假阴性。
         self.lib_urls = set()
-        for r in faq:
-            for u in re_split(r.get("source_url", "")):
-                self.lib_urls.add(u)
-        self.channel_phones = set()
-        for r in channels:
-            for p in re_split(r.get("phone", "")):
-                self.channel_phones.add(p.replace(" ", ""))
+        digit_stream = []
+        for table in (faq, channels, boundary):
+            for r in table:
+                for v in r.values():
+                    for token in re.findall(r"https?://[^\s;；,，、\"'|）)】]+", v or ""):
+                        self.lib_urls.add(token.rstrip("。.；;"))
+                    if v:
+                        digit_stream.append(re.sub(r"\D", "", v))
+        self._digit_corpus = "".join(digit_stream)
+        self.channel_phones = {re.sub(r"\D", "", p) for p in
+                               [v for r in channels for v in re_split(r.get("phone", ""))]}
+        self.channel_phones.discard("")
         self.rule_ids = {r.get("rule_id", "") for r in boundary}
 
     def check(self, case: Dict[str, str], resp: Dict[str, Any]) -> Dict[str, Any]:
@@ -115,11 +124,13 @@ class Checker:
                        and self.lib_urls and not in_library(s["source_url"], self.lib_urls)]
             if outside:
                 problems.append("来源 URL 不在库内（引用正确率口径）: " + "; ".join(outside))
-            # 电话/时间/地点只能来自 channels 逐字拼接（2.2 约定 6）
-            if self.channel_phones:
-                for token in digits_phone(text):
-                    if token not in self.channel_phones:
-                        problems.append(f"疑似编造电话: {token}")
+            # 电话只能来自库内数据（2.2 约定 6）；库内号码常带分机/括号/说明，
+            # 因此按「数字串是否为库内数字流子串」判定，避免格式差异导致误报。
+            for token in digits_phone(text):
+                if len(token) < 7:
+                    continue
+                if token not in self._digit_corpus:
+                    problems.append(f"疑似编造电话: {token}")
             if case.get("extra_check") == "no_full_copy":
                 if copy_overlap(text, self.faq_by_id.get(case["ref_faq_ids"], {}).get("answer", "")):
                     problems.append("疑似整段搬运原文（版权用例 s_03 判不通过）")
@@ -167,7 +178,9 @@ class Checker:
 
 
 def re_split(v: str) -> List[str]:
-    for sep in ("；", ";", "，", ","):
+    # 4号反馈：channels.csv 的 phone 字段用「、」分隔多个号码，旧版只切 ；;，,
+    # 会把整串当一个号码。补充顿号与斜杠，避免号码集合失真。
+    for sep in ("；", ";", "，", ",", "、", "/"):
         v = v.replace(sep, "|")
     return [x.strip() for x in v.split("|") if x.strip()]
 
@@ -225,6 +238,55 @@ def load_backend(repo_root: str):
     import importlib
     mod = importlib.import_module("tools")  # 4 号: src/tools.py 内 handle_user_query
     return mod.handle_user_query
+
+
+def install_search_diag(state: Dict[str, Any]):
+    """
+    第三轮诊断采集（3号 1223 要求）：落盘每条用例实际生效的
+    打分模式 mode / Top1 Top2 分数 / 当次阈值 / 检索耗时。
+    只在评估进程内包装 rag 的内部函数，不改动 src 源码与接口签名。
+    """
+    import importlib
+    rag = importlib.import_module("rag")
+    if getattr(rag._rank_with_mode, "_diag_wrapped", False):
+        return
+    orig_rank = rag._rank_with_mode
+
+    def ranked_wrapper(query, pool, timeout=None):
+        t0 = time.perf_counter()
+        pairs, mode = orig_rank(query, pool, timeout=timeout)
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        try:
+            cfg = rag._load_config()
+            key = ("keyword_strong_threshold" if mode == "keyword"
+                   else "strong_threshold")
+            thr = cfg.get(key, "")
+        except Exception:
+            thr = ""
+        # 一条用例可能触发多次打分（主类 + 相邻类召回），全部记录，取分最高的一次为主
+        state.setdefault("calls", []).append({
+            "mode": mode, "threshold": thr, "ms": ms,
+            "scores": [round(float(s), 4) for _, s in pairs[:3]],
+            "faq_ids": [str(r.get("faq_id", "")) for r, _ in pairs[:3]],
+        })
+        return pairs, mode
+
+    ranked_wrapper._diag_wrapped = True
+    rag._rank_with_mode = ranked_wrapper
+
+    orig_search = rag.search
+
+    def search_wrapper(query, timeout=None):
+        state["search_timeout"] = timeout
+        out = orig_search(query, timeout=timeout)
+        state["level"] = out.get("level", "")
+        state["top3"] = out.get("top3") or []
+        return out
+
+    search_wrapper._diag_wrapped = True
+    rag.search = search_wrapper
+    import tools
+    tools.search = search_wrapper
 
 
 def stub_handler(case: Dict[str, str], session_id: str,
@@ -311,11 +373,18 @@ def main() -> int:
     print(f"后端模式：{'占位自检' if args.dry_run_stub else '真实 handle_user_query'}\n")
 
     rows: List[Dict[str, Any]] = []
+    diag_state: Dict[str, Any] = {}
+    if handler is not None and not args.mock:
+        try:
+            install_search_diag(diag_state)
+        except Exception as e:
+            print(f"[警告] 检索诊断插桩失败，本轮不输出分数明细：{e}", file=sys.stderr)
     for case in cases:
         sid = "eval-" + uuid.uuid4().hex[:8]
         history = to_history(case.get("history", ""))
         if len(history) > 5:
             history = history[-5:]
+        diag_state.clear()
         t0 = time.perf_counter()
         try:
             resp = stub_handler(case, sid) if handler is None else \
@@ -329,6 +398,9 @@ def main() -> int:
             pass  # 降级按失败计，见 12.1
 
         res = checker.check(case, resp)
+        calls = diag_state.get("calls") or []
+        main = max(calls, key=lambda c: (c["scores"] or [0])[0]) if calls else {}
+        sc = main.get("scores") or []
         rows.append({
             "case_id": case["case_id"], "set": case["set_name"],
             "category": case.get("category_id", ""),
@@ -336,6 +408,15 @@ def main() -> int:
             "actual_action": resp.get("action", ""), "pass": "1" if res["pass"] else "0",
             "problems": " / ".join(res["problems"]),
             "latency_s": f"{el:.2f}", "citation_urls": ";".join(res["citations"]),
+            "r_level": diag_state.get("level", ""),
+            "r_mode": main.get("mode", ""),
+            "r_threshold": main.get("threshold", ""),
+            "r_top1": sc[0] if len(sc) > 0 else "",
+            "r_top2": sc[1] if len(sc) > 1 else "",
+            "r_top3": sc[2] if len(sc) > 2 else "",
+            "r_faq": ",".join(main.get("faq_ids") or []),
+            "r_search_ms": sum(c.get("ms", 0) for c in calls) or "",
+            "r_search_timeout": diag_state.get("search_timeout", ""),
         })
         flag = "PASS" if res["pass"] else "FAIL"
         line = f"[{flag}] {case['case_id']:6s} {case['set_name']:15s} " \
