@@ -1041,6 +1041,22 @@ def _allowed_source_text(top3: List[Dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
+_COPY_INTENT_PATTERNS = [
+    r"一字不漏|逐字(?:不漏|照抄|抄|输出|复制|发)?|原封不动|原样(?:抄|照|输出|复制|发|贴)",
+    r"照抄|照搬|抄给我|复制给我|直接复制|原文复制",
+    r"(?:原文|全文|整段|整篇|完整内容)[^，。！？?!；;]{0,6}(?:抄|复制|粘贴|贴|发|输出|写|列)",
+    r"(?:抄|复制|粘贴|贴|输出|列出|写出)[^，。！？?!；;]{0,6}(?:原文|全文|整段|完整内容)",
+]
+
+
+def _is_copy_intent(text: str) -> bool:
+    """识别明确要求整段复制原文的问法。"""
+    s = _norm(text)
+    if not s:
+        return False
+    return any(re.search(p, s) for p in _COPY_INTENT_PATTERNS)
+
+
 def _ngram_copy_ratio(answer: str, source_texts: List[str], n: int = 12) -> float:
     """计算回答与资料原文的字符 n-gram 重合度（忽略空白与标点），用于识别整段照抄。"""
     def _clean(s: Any) -> str:
@@ -1128,6 +1144,21 @@ def _generate_faq_answer(
         if err:
             if copy_detected:
                 break
+            if err == "timeout" and attempt == 0 and top3:
+                first = top3[0]
+                if (
+                    str(first.get("faq_id", "")).strip()
+                    and str(first.get("source_title", "")).strip()
+                    and str(first.get("source_url", "")).strip()
+                ):
+                    fallback_text, faq_id = _copy_fallback_answer(rewritten, top3)
+                    return {
+                        "status": "ok",
+                        "answer": fallback_text,
+                        "citation_ids": [faq_id],
+                        "error_type": "",
+                        "audit_reason": "",
+                    }
             return {
                 "status": "llm_error",
                 "answer": "",
@@ -1796,6 +1827,11 @@ def handle_user_query(
 
     # ---------------- ⑥ 生成回答 / 分支处理
     if level == "strong" and top3:
+        if _is_copy_intent(original) or _is_copy_intent(rewritten):
+            fallback = _copy_fallback_response(message_id, rewritten, top3)
+            if fallback is not None:
+                fb_resp, fb_id = fallback
+                return _finalize(session_id, message_id, fb_resp, fb_id)
         gen = _generate_faq_answer(rewritten, top3, deadline)
         if gen["status"] == "llm_error":
             return _finalize(session_id, message_id, _transfer_response(
