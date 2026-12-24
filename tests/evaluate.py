@@ -527,7 +527,7 @@ def write_report(path, rows, sub, acc, cited, cite_ok, lat_rows, args) -> None:
         lines.append(f"| P95 响应时间 | 同上 | {p95:.2f}s | ≤12s | {'是' if p95 <= 12 else '否'} |")
     else:
         lines.append("| 平均响应时间 / P95 | 本次未采集（--skip-latency 或占位模式） | 待补 | ≤8s / ≤12s | 待测 |")
-    lines.append("| 用户满意度 | 好评/有效反馈，有效反馈≥20 条（12.2 定义） | 演示后采 | ≥80% | 待测 |")
+    # 需求 v2.3 ㉗ 已删除"用户满意度"指标（课程演示、不对外使用、当天无真实试用者），报告不再列该项
     lines += ["", "## 二、补充指标", "", "| 指标 | 实测 | 目标 |", "|---|---|---|",
               f"| 幻觉（编造电话/日期、来源不在库内） | "
               f"{sum(1 for r in rows if '编造电话' in r['problems'] or '不在库内' in r['problems'])} 条 | 0 |",
