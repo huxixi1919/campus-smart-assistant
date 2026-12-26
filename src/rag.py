@@ -12,9 +12,9 @@ src/rag.py —— 检索模块（成员 3）
       4 号据此判 action；top3 的 faq_id/score 供转接单 top3_ids/top3_scores 成对使用。
 
 内部五步（对应需求 2.2 决策树第⑤步 + 第 806 行检查项）：
-    ① 定类：三级取舍（2.2 注⑤），同一 query 命中多类时收敛为一个类
-    ② 向量化：调 2 号 embed_texts()；失败降级关键词检索（7 号注意事项降级路径）
-    ③ 过滤：status=active + valid_until 未过期 + 学年匹配（第 335-346 行）
+    ① 定类：先做类别中文名直呼优先，再按三级取舍（2.2 注⑤）收敛为一个类
+    ② 过滤：status=active + valid_until 未过期 + 学年匹配（第 335-346 行）
+    ③ 向量化：调 2 号 embed_texts()；失败降级关键词检索（7 号注意事项降级路径）
     ④ 召回：主类检索；无强相关时按 adjacent_categories 跨类召回（第 210 行）
     ⑤ 分级：strong / weak / miss / expired
               - 过期优先：同主题过期条目比有效 Top1 命中更多特征词时判 expired
@@ -22,7 +22,7 @@ src/rag.py —— 检索模块（成员 3）
               - 阈值按打分模式取：语义分用 strong_threshold，降级关键词分用
                 keyword_strong_threshold（两套量纲不共用一条线）
 
-覆盖判定说明（高危坑①）：本模块不做 scope_items 的字面匹配，也不参与覆盖判定。
+覆盖判定边界：本模块不做 scope_items 的字面匹配，也不参与覆盖判定。
 按需求 2.2 决策树，顺序为"类别 → 边界 → 覆盖 → 检索"：4 号在调用本模块前
 已按 scope_items 完成覆盖判定（语义判断、非字面子串），不在覆盖内直接 refuse_scope、
 不进 search。因此本模块返回的 level 与覆盖判定无关，4 号不得拿 level 反推覆盖范围。
@@ -97,9 +97,9 @@ def _dedupe_keywords(keywords: list[str]) -> list[str]:
 
 # ---------- ① 定类 ----------
 
-# 与 4 号 tools.py._CATEGORY_ALIASES 对齐的临时补丁（A 方案）：
-# 3 号不接收 category_id，需与 4 号用同一套别名；后续若改为 B 方案（4 号传入
-# category_id），本表与下方"类别名直呼优先"一并由 4 号统一维护、此处删除。
+# 与 4 号 tools.py._CATEGORY_ALIASES 保持一致的类别口语别名：
+# 检索入口不接收 category_id，需要与上游工具层用同一套别名才能判出同一类别；
+# 修改时须同步两处，避免定类分叉导致候选池为空。
 _CATEGORY_ALIASES: dict[str, list[str]] = {
     "cat_03": ["图书", "借几本", "借多久", "借不了", "借期", "能借", "可借", "借阅规则"],
 }
@@ -196,7 +196,7 @@ def _embed(texts: list[str], timeout: Optional[float] = None) -> Optional[list[l
 
 def _keyword_scores(query: str, pool: list[dict]) -> list[float]:
     """
-    降级打分：命中词数 / 候选关键词总数，归一到 0~1。
+    降级打分：命中词数 / 候选关键词与同义词总数，归一到 0~1。
     注意分数口径与余弦相似度不同，仅作兜底，不影响主流程分级逻辑。
     """
     q = _norm(query)
@@ -276,7 +276,7 @@ def _expired_outperforms_active(
     query: str, ranked: list[tuple[dict, float]], category_id: str, today: date
 ) -> bool:
     """
-    B1 方案 B：仅当同主题过期条目比有效堆 Top1 命中更多特征词时判 expired。
+    仅当同主题过期条目比有效堆 Top1 命中更多特征词时判 expired。
     依据需求 461-463 行三场景：有效堆有同主题条目则正常作答；
     有效堆只是字面沾边（如问食堂却答体育馆）、过期条目才真对题时，才提示政策已过期。
     避免"食堂/班车"这类泛词把正常题误判为过期。
@@ -328,7 +328,7 @@ def search(query: str, timeout: Optional[float] = None) -> dict:
     academic_year = _current_academic_year(today)
 
     def _threshold_for(mode: str) -> float:
-        """B2：向量分与降级关键词分各用各的阈值，不共用一条线"""
+        """向量分与降级关键词分各用各的阈值，不共用一条线"""
         key = "keyword_strong_threshold" if mode == "keyword" else "strong_threshold"
         return float(cfg[key])
 
@@ -362,10 +362,10 @@ def search(query: str, timeout: Optional[float] = None) -> dict:
                 merged.setdefault(row["faq_id"], (row, score))
             ranked = sorted(merged.values(), key=lambda x: -x[1])
             if extra_mode == "keyword":
-                mode = "keyword"  # 混合量纲时按保守模式选阈值
+                mode = "keyword"  # 混合量纲时按更低的关键词阈值判定，避免漏召回
             threshold = _threshold_for(mode)
 
-    # ⑤ 分级：B1 先判过期是否被有效强相关遮蔽；B2 按打分模式选阈值
+    # ⑤ 分级：先判断同主题过期条目是否比有效条目更贴合问题，再按打分模式选阈值
     best = ranked[0][1] if ranked else 0.0
     if _expired_outperforms_active(query, ranked, category_id, today):
         level = "expired"

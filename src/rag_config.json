@@ -4,5 +4,5 @@
   "embed_timeout": 8.0,
   "embed_batch_size": 10,
   "top_k": 3,
-  "_note": "0.55 已按第三轮分数分布定稿，0.30 为降级专用阈值；改本文件不改代码，调整后须通知 6 号重跑边界集。strong_threshold 用于向量语义相似度分；keyword_strong_threshold 用于 embedding 超时/预算不足降级后的关键词分（两套量纲不同，不共用一条线）。embed_timeout=8.0 为上限（实测 2.0/3.0 会导致向量化偶发超时降级，损害检索质量）；真正的控时靠 search(query, timeout=4号剩余预算) 传入，内部按 min(8.0, 剩余) 执行，预算<1 秒直接降级关键词。符合需求 9.3 的 min(8.0, 剩余预算) 口径。"
+  "_note": "0.55 按第五轮真实分数分布定稿；0.30 为降级专用阈值，第五轮未触发降级、尚无实测分布，待补一条 embedding 失败用例后校准。改本文件不改代码，调整后须通知 6 号重跑边界集。strong_threshold 用于向量语义相似度分；keyword_strong_threshold 用于 embedding 超时/预算不足降级后的关键词分（两套量纲不同，不共用一条线）。embed_timeout=8.0 为上限（实测 2.0/3.0 会导致向量化偶发超时降级，损害检索质量）；真正的控时靠 search(query, timeout=4号剩余预算) 传入，内部按 min(8.0, 剩余) 执行，预算<1 秒直接降级关键词。符合需求 9.3 的 min(8.0, 剩余预算) 口径。"
 }
