@@ -81,6 +81,54 @@ export_text = "# 校园客服对话记录\n\n"
 for msg in st.session_state.messages:
     role_txt = "👤 用户" if msg["role"] == "user" else "🤖 助手"
     export_text += f"## {role_txt}\n{msg['content']}\n\n"
+
+    if msg.get("sources"):
+        export_text += "**参考来源：**\n"
+        for source in msg["sources"]:
+            title = source.get("source_title", "")
+            url = source.get("source_url", "")
+            if url:
+                export_text += f"- [{title}]({url})\n"
+        export_text += "\n"
+
+    if msg.get("channels"):
+        export_text += "**官方渠道：**\n"
+        for channel in msg["channels"]:
+            dept_name = channel.get("dept_name", "")
+            phone = channel.get("phone", "")
+            location = channel.get("location", "")
+            service_hours = channel.get("service_hours", "")
+            note = channel.get("note", "")
+            source_title = channel.get("source_title", "")
+            source_url = channel.get("source_url", "")
+
+            line = f"- {dept_name}".strip()
+            details = []
+            if phone:
+                details.append(f"电话：{phone}")
+            if location:
+                details.append(f"地点：{location}")
+            if service_hours:
+                details.append(f"服务时间：{service_hours}")
+            if note:
+                details.append(f"备注：{note}")
+            if details:
+                line += "（" + "；".join(details) + "）"
+            if source_url:
+                line += f" [来源]({source_url})"
+            export_text += line + "\n"
+        export_text += "\n"
+
+    if msg.get("ticket_info"):
+        ticket = msg["ticket_info"]
+        export_text += (
+            f"**人工工单：** 工单ID：{ticket.get('ticket_id', '')}；"
+            f"类别：{ticket.get('category_name', '')}；"
+            f"归口部门：{ticket.get('dept_name', '')}；"
+            f"原因：{ticket.get('trigger_reason_text', '')}；"
+            f"创建时间：{ticket.get('created_at', '')}\n\n"
+        )
+
 st.download_button(
     label="💾 导出当前对话(.md)",
     data=export_text,
@@ -96,22 +144,116 @@ if st.button("🗑️ 清空【当前会话】对话"):
     ]
     st.rerun()
 
+
+def render_sources(sources):
+    """渲染参考来源。"""
+    if not sources:
+        return
+    st.markdown("**📎 参考来源：**")
+    for source in sources:
+        title = source.get("source_title", "")
+        url = source.get("source_url", "")
+        if url:
+            display_title = title or url
+            st.markdown(f"- [{display_title}]({url})")
+
+
+def render_channels(channels):
+    """渲染官方渠道信息。"""
+    if not channels:
+        return
+
+    st.markdown("**🏫 官方渠道：**")
+    for channel in channels:
+        dept_name = channel.get("dept_name", "")
+        phone = channel.get("phone", "")
+        location = channel.get("location", "")
+        service_hours = channel.get("service_hours", "")
+        note = channel.get("note", "")
+        source_title = channel.get("source_title", "")
+        source_url = channel.get("source_url", "")
+
+        parts = []
+        if phone:
+            parts.append(f"📞 {phone}")
+        if location:
+            parts.append(f"📍 {location}")
+        if service_hours:
+            parts.append(f"🕒 {service_hours}")
+        if note:
+            parts.append(f"📝 {note}")
+
+        title = dept_name or "官方渠道"
+        if source_url:
+            st.markdown(f"**[{title}]({source_url})**")
+        else:
+            st.markdown(f"**{title}**")
+
+        if parts:
+            st.markdown("　".join(parts))
+
+        if source_title and source_url:
+            st.caption(f"来源：{source_title}")
+
+
+def render_ticket(ticket):
+    """渲染人工工单完整信息。"""
+    if not ticket:
+        return
+
+    ticket_id = ticket.get("ticket_id", "")
+    category_name = ticket.get("category_name", "")
+    dept_name = ticket.get("dept_name", "")
+    reason = ticket.get("trigger_reason_text", "")
+    created_at = ticket.get("created_at", "")
+    note = ticket.get("note", "")
+
+    st.info(
+        f"📋 已为你提交人工工单\n\n"
+        f"- 工单ID：{ticket_id}\n"
+        f"- 问题类别：{category_name}\n"
+        f"- 归口部门：{dept_name}\n"
+        f"- 转人工原因：{reason}\n"
+        f"- 创建时间：{created_at}"
+    )
+
+    if note:
+        st.caption(f"备注：{note}")
+
+
+def build_assistant_message(resp, fallback_content=""):
+    """把后端返回整理成前端需要保存的消息结构。"""
+    answer_text = resp.get("answer_text", "") or fallback_content
+    expired_notice = resp.get("expired_notice_text", "") or ""
+
+    # 过期提示优先使用专门字段；若该字段为空，仍保留 answer_text。
+    display_content = expired_notice if expired_notice else answer_text
+
+    return {
+        "role": "assistant",
+        "content": display_content,
+        "message_id": resp.get("message_id", ""),
+        "action": resp.get("action", ""),
+        "sources": resp.get("source_list", []) or [],
+        "channels": resp.get("channels", []) or [],
+        "ticket_info": resp.get("transfer_ticket"),
+        "self_url": resp.get("self_service_url", "").strip() or None,
+        "expired_notice_text": expired_notice,
+        "error_type": resp.get("error_type", "")
+    }
+
+
 # 渲染消息
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
+
         if msg.get("self_url"):
             st.link_button("🔗 前往自助查询系统", msg["self_url"])
-        if msg.get("sources"):
-            st.markdown("**📎 参考来源：**")
-            for s in msg["sources"]:
-                title = s.get("source_title", "")
-                url = s.get("source_url", "")
-                if url:
-                    st.markdown(f"- [{title}]({url})")
-        if msg.get("ticket_info"):
-            tk = msg["ticket_info"]
-            st.info(f"📋 已为你提交人工工单 | 工单ID：{tk.get('ticket_id','')}，原因：{tk.get('trigger_reason_text','')}")
+
+        render_sources(msg.get("sources"))
+        render_channels(msg.get("channels"))
+        render_ticket(msg.get("ticket_info"))
 
 st.html('<div id="chat-bottom-anchor"></div>')
 
@@ -133,6 +275,7 @@ if user_input:
                 session_id=st.session_state.session_id,
                 history=st.session_state.messages
             )
+
             error_type = resp.get("error_type", "")
             if error_type:
                 err_map = {
@@ -144,30 +287,29 @@ if user_input:
                 }
                 tip = err_map.get(error_type, f"未知错误：{error_type}")
                 st.error(tip)
-                new_msg = {"role": "assistant", "content": tip}
-            else:
-                answer_text = resp.get("answer_text", "")
-                source_list = resp.get("source_list", [])
-                transfer_ticket = resp.get("transfer_ticket")
-                self_service_url = resp.get("self_service_url", "").strip()
 
-                st.markdown(answer_text)
                 new_msg = {
                     "role": "assistant",
-                    "content": answer_text,
-                    "sources": source_list,
-                    "ticket_info": transfer_ticket,
-                    "self_url": self_service_url if self_service_url else None
+                    "content": tip,
+                    "message_id": resp.get("message_id", ""),
+                    "action": resp.get("action", ""),
+                    "sources": [],
+                    "channels": [],
+                    "ticket_info": None,
+                    "self_url": None,
+                    "expired_notice_text": "",
+                    "error_type": error_type
                 }
-                if self_service_url:
-                    st.link_button("🔗 前往自助查询系统", self_service_url)
-                if source_list:
-                    st.markdown("**📎 参考来源：**")
-                    for s in source_list:
-                        title = s.get("source_title", "")
-                        url = s.get("source_url", "")
-                        if url:
-                            st.markdown(f"- [{title}]({url})")
-                if transfer_ticket:
-                    st.info(f"📋 已为你提交人工工单 | 工单ID：{transfer_ticket.get('ticket_id','')}，原因：{transfer_ticket.get('trigger_reason_text','')}")
+            else:
+                new_msg = build_assistant_message(resp)
+
+                st.markdown(new_msg["content"])
+
+                if new_msg["self_url"]:
+                    st.link_button("🔗 前往自助查询系统", new_msg["self_url"])
+
+                render_sources(new_msg["sources"])
+                render_channels(new_msg["channels"])
+                render_ticket(new_msg["ticket_info"])
+
             st.session_state.session_pool[current_key]["messages"].append(new_msg)
