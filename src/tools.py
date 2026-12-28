@@ -42,6 +42,11 @@ try:
         TOOL_USER_TEMPLATE,
     )
 except ImportError:  # 直接运行或测试沙箱
+    import sys
+    _SRC_DIR = Path(__file__).resolve().parent
+    if str(_SRC_DIR) not in sys.path:
+        sys.path.insert(0, str(_SRC_DIR))
+
     from llm_client import chat, rewrite_query
     from rag import search
     from storage import append_ticket, list_recent_feedback, register_message_faq
