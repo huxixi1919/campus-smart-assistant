@@ -223,3 +223,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 运行时自动生成的流水文件（不进仓库与最终代码包）
+data/transfer_tickets.csv
+data/feedback.csv
