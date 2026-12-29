@@ -1,0 +1,7 @@
+# 校园智能客服 依赖清单
+# Python 3.9–3.12（推荐 3.10）
+# 其余模块及 tests/evaluate.py 仅使用 Python 标准库
+
+streamlit>=1.30,<2
+openai>=1.40,<2
+python-dotenv==1.0.1
